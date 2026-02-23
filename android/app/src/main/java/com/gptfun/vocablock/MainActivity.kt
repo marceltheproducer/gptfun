@@ -1,23 +1,28 @@
 package com.gptfun.vocablock
 
-import android.Manifest
-import android.content.pm.PackageManager
-import android.os.Build
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
 import android.os.Bundle
+import android.view.View
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.content.ContextCompat
 import com.gptfun.vocablock.databinding.ActivityMainBinding
+import java.io.InputStream
 
 class MainActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityMainBinding
 
-    private val requestNotificationPermission = registerForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (granted) startVocaBlock()
-        else updateStatus("Notification permission is needed to show words on your lockscreen.")
+    // True once the user has chosen a base image and applied the first word
+    private val isSetUp: Boolean
+        get() = WallpaperComposer.isBaseImageSaved(this)
+
+    // Image picker (gallery)
+    private val pickImage = registerForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri: Uri? ->
+        uri?.let { handlePickedImage(it) }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -25,54 +30,78 @@ class MainActivity : AppCompatActivity() {
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
-        displayCurrentWord()
-        checkPermissionAndStart()
+        if (isSetUp) showRunningState() else showSetupState()
     }
 
-    private fun checkPermissionAndStart() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            when {
-                ContextCompat.checkSelfPermission(
-                    this, Manifest.permission.POST_NOTIFICATIONS
-                ) == PackageManager.PERMISSION_GRANTED -> startVocaBlock()
+    // ── Setup flow ────────────────────────────────────────────────────────────
 
-                else -> requestNotificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
-            }
+    private fun showSetupState() {
+        binding.layoutRunning.visibility = View.GONE
+        binding.layoutSetup.visibility   = View.VISIBLE
+
+        binding.btnUseCurrentWallpaper.setOnClickListener { tryAutoCapture() }
+        binding.btnPickFromGallery.setOnClickListener     { pickImage.launch("image/*") }
+    }
+
+    private fun tryAutoCapture() {
+        val captured = WallpaperComposer.captureCurrentWallpaper(this)
+        if (captured != null) {
+            saveAndApply(captured)
         } else {
-            startVocaBlock()
+            // Live wallpaper (KLWP etc.) — can't auto-read it, ask user to pick
+            binding.tvSetupStatus.text =
+                "Your current wallpaper can't be read automatically (it may be a live wallpaper).\n" +
+                "Please pick the image from your gallery instead."
+            binding.tvSetupStatus.visibility = View.VISIBLE
         }
     }
 
-    private fun startVocaBlock() {
-        val notifManager = VocabNotificationManager(this)
-        notifManager.createNotificationChannel()
-
-        val prefs = getSharedPreferences("vocablock_prefs", MODE_PRIVATE)
-        val isFirstRun = prefs.getInt("word_index", -1) == -1
-
-        if (isFirstRun) {
-            // First launch: show first word now, then schedule recurring
-            VocabWorker.scheduleAndRunNow(this)
-            updateStatus("VocaBlock is running. A new word will appear on your lockscreen every 4 hours.")
-        } else {
-            // Already running: just make sure the schedule is still active
-            VocabWorker.schedule(this)
-            val total = WordRepository.totalWords()
-            val current = prefs.getInt("word_index", 0) + 1
-            updateStatus("Running  ·  Word $current of $total  ·  Updates every 4 hours")
+    private fun handlePickedImage(uri: Uri) {
+        val stream: InputStream? = contentResolver.openInputStream(uri)
+        val bitmap = stream?.let { BitmapFactory.decodeStream(it) }
+        if (bitmap != null) saveAndApply(bitmap)
+        else {
+            binding.tvSetupStatus.text = "Couldn't load that image. Please try another."
+            binding.tvSetupStatus.visibility = View.VISIBLE
         }
     }
 
-    private fun displayCurrentWord() {
-        val word = WordRepository.getCurrentWord(this)
-        binding.tvWord.text = word.word
+    private fun saveAndApply(base: Bitmap) {
+        WallpaperComposer.saveBaseImage(this, base)
+        val word = WordRepository.advanceAndGetWord(this)
+        VocabWorker.applyNow(this, word)
+        VocabWorker.schedule(this)
+        showRunningState()
+    }
+
+    // ── Running state ─────────────────────────────────────────────────────────
+
+    private fun showRunningState() {
+        binding.layoutSetup.visibility   = View.GONE
+        binding.layoutRunning.visibility = View.VISIBLE
+
+        val word  = WordRepository.getCurrentWord(this)
+        val total = WordRepository.totalWords()
+        val index = this.getSharedPreferences("vocablock_prefs", MODE_PRIVATE)
+            .getInt("word_index", 0) + 1
+
+        binding.tvWord.text        = word.word
         binding.tvPronunciation.text = word.pronunciation
-        binding.tvPartOfSpeech.text = word.partOfSpeech
-        binding.tvDefinition.text = word.definition
-        binding.tvExample.text = word.example?.let { "\"$it\"" } ?: ""
-    }
+        binding.tvPartOfSpeech.text  = word.partOfSpeech
+        binding.tvDefinition.text    = word.definition
+        binding.tvExample.text       = word.example?.let { "\"$it\"" } ?: ""
+        binding.tvStatus.text        = "Word $index of $total  ·  New word every 4 hours"
 
-    private fun updateStatus(message: String) {
-        binding.tvStatus.text = message
+        binding.btnApplyNow.setOnClickListener {
+            VocabWorker.applyNow(this, word)
+            binding.tvStatus.text = "Applied to lockscreen ✓"
+        }
+
+        binding.btnChangeBackground.setOnClickListener {
+            // Let user re-pick their background image
+            binding.layoutRunning.visibility = View.GONE
+            binding.layoutSetup.visibility   = View.VISIBLE
+            showSetupState()
+        }
     }
 }
