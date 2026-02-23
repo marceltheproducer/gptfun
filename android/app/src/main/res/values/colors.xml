@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Matches the teal/cyan from your lockscreen clock -->
+    <color name="teal">#00D4C8</color>
+
+    <!-- Dark backgrounds -->
+    <color name="bg_dark">#0E0E0E</color>
+    <color name="bg_card">#181818</color>
+
+    <!-- Text -->
+    <color name="text_primary">#F0E8D8</color>   <!-- warm off-white, parchment-like -->
+    <color name="text_muted">#6B6B6B</color>
+
+    <!-- Subtle divider -->
+    <color name="divider">#242424</color>
+</resources>
